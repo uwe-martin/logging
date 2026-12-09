@@ -353,6 +353,85 @@ TEST_F(SharedMemoryWriterFixture, MultipleConcurrentWritesShallAllBeReceivedVali
     }
 }
 
+TEST_F(SharedMemoryWriterFixture, AutoCaptureOverloadShallWritePlausibleTimestamp)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__log__timestamp_local");
+    RecordProperty("ASIL", "QM");
+    RecordProperty("Description",
+                   "Verifies that the auto-capture AllocAndWrite overload writes a plausible timestamp "
+                   "into the BufferEntryHeader.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    const auto type_id = shared_memory_writer.TryRegisterType(TypeInfoTest{});
+
+    const auto before = TimePoint::clock::now();
+
+    shared_memory_writer.AllocAndWrite(
+        [](auto span) {
+            std::memcpy(span.data(), kTestDataSample.data(), kTestDataSample.size());
+        },
+        type_id.value(),
+        kTestDataSample.size());
+
+    const auto after = TimePoint::clock::now();
+
+    const auto read_acquire_result = shared_memory_writer.ReadAcquire();
+    shared_memory_reader->NotifyAcquisitionSetReader(read_acquire_result);
+
+    bool record_found = false;
+    auto on_new_type = [](const score::mw::log::detail::TypeRegistration&) noexcept {};
+    auto on_new_record = [&](const score::mw::log::detail::SharedMemoryRecord& record) noexcept {
+        record_found = true;
+        EXPECT_NE(record.header.time_stamp, TimePoint{})
+            << "Timestamp shall not be the default-constructed zero value.";
+        EXPECT_GE(record.header.time_stamp, before)
+            << "Timestamp shall not precede the time before AllocAndWrite.";
+        EXPECT_LE(record.header.time_stamp, after)
+            << "Timestamp shall not exceed the time after AllocAndWrite.";
+    };
+
+    shared_memory_reader->Read(on_new_type, on_new_record);
+    EXPECT_TRUE(record_found) << "Expected at least one record to be read back.";
+}
+
+TEST_F(SharedMemoryWriterFixture, ExplicitTimestampOverloadShallWriteProvidedTimestamp)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__log__timestamp_local");
+    RecordProperty("ASIL", "QM");
+    RecordProperty("Description",
+                   "Verifies that the explicit-timestamp AllocAndWrite overload faithfully stores "
+                   "the provided timestamp in the BufferEntryHeader.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    const auto type_id = shared_memory_writer.TryRegisterType(TypeInfoTest{});
+
+    const auto explicit_timestamp = TimePoint::clock::now();
+
+    shared_memory_writer.AllocAndWrite(
+        explicit_timestamp,
+        type_id.value(),
+        kTestDataSample.size(),
+        [](auto span) {
+            std::memcpy(span.data(), kTestDataSample.data(), kTestDataSample.size());
+        });
+
+    const auto read_acquire_result = shared_memory_writer.ReadAcquire();
+    shared_memory_reader->NotifyAcquisitionSetReader(read_acquire_result);
+
+    bool record_found = false;
+    auto on_new_type = [](const score::mw::log::detail::TypeRegistration&) noexcept {};
+    auto on_new_record = [&](const score::mw::log::detail::SharedMemoryRecord& record) noexcept {
+        record_found = true;
+        EXPECT_EQ(record.header.time_stamp, explicit_timestamp)
+            << "Timestamp shall exactly match the value passed to AllocAndWrite.";
+    };
+
+    shared_memory_reader->Read(on_new_type, on_new_record);
+    EXPECT_TRUE(record_found) << "Expected at least one record to be read back.";
+}
+
 }  // namespace
 }  // namespace detail
 }  // namespace log
